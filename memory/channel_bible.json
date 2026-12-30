@@ -1,0 +1,31 @@
+{
+  "channel": {
+    "name": "YouTube Automation B2B",
+    "description": "Zero-cost automated YouTube channel for AI & Automation topics",
+    "niche": "B2B AI & Automation Tools",
+    "target_audience": "Entrepreneurs, solopreneurs, marketing professionals",
+    "upload_frequency": "1 weekly long-form + 3 daily Shorts",
+    "created_at": "2026-12-30"
+  },
+  "visual_identity": {
+    "color_palette": [
+      "#1a1a2e",
+      "#16213e",
+      "#0f3460",
+      "#e94560"
+    ],
+    "style": "high contrast, minimalist, tech aesthetic",
+    "thumbnail_ratio": "1280x720",
+    "font": "Montserrat, Arial, sans-serif"
+  },
+  "tone": {
+    "voice": "professional yet accessible,",
+    "style": "conversational with data-driven insights",
+    "prohibited": ["overly promotional hype", "misleading claims", "copyrighted material without permission"]
+  },
+  "metadata": {
+    "version": "1.0",
+    "updated_at": "2026-12-30T12:36:28Z",
+    "author": "ghaniachargi"
+  }
+}
