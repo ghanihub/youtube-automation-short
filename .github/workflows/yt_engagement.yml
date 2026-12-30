@@ -2,7 +2,8 @@ name: YouTube Engagement & Refresh
 
 on:
   schedule:
-    - cron: '0 8 * * *'   # Daily 08:00 UTC
+    - cron: '0 12 * * *' # Daily 12:00 UTC
+    - cron: '0 20 * * *' # Daily 20:00 UTC
   workflow_dispatch:
 
 jobs:
