@@ -1,0 +1,8 @@
+edge-tts
+requests
+gspread
+google-auth-oauthlib
+pandas
+numpy
+scikit-learn
+pyyaml
