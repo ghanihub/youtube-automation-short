@@ -1,8 +1,6 @@
-edge-tts
-requests
-gspread
+google-api-python-client
+google-auth
 google-auth-oauthlib
-pandas
+requests
+edge-tts
 numpy
-scikit-learn
-pyyaml
