@@ -1,0 +1,27 @@
+name: Render YouTube Short
+on:
+  repository_dispatch:
+    types: [render_video]
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          pip install edge-tts pillow requests
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Run render script
+        env:
+          PAYLOAD_TITLE: ${{ github.event.client_payload.title }}
+          PAYLOAD_SCRIPT: ${{ github.event.client_payload.script }}
+          PAYLOAD_VOICE: ${{ github.event.client_payload.voice }}
+          PAYLOAD_PROMPTS: ${{ github.event.client_payload.image_prompts }}
+          CALLBACK_WEBHOOK_URL: ${{ github.event.client_payload.callback_webhook_url }}
+          DRIVE_FOLDER_ID: ${{ github.event.client_payload.drive_folder_id }}
+        run: python scripts/render_video.py
