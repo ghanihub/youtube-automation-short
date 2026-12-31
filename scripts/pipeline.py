@@ -13,6 +13,10 @@ import requests
 DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
 GEMINI_API_VERSION = "v1beta"
 
+SHEET_ID = os.environ.get("SHEET_ID", "")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "")
+
 
 def _strip_json_fences(text: str) -> str:
     cleaned = text.strip()
