@@ -2,131 +2,113 @@
 """
 pipeline.py — Main orchestrator for the Zero-Cost YouTube Automation Engine.
 """
-
 import json
 import os
-import pathlib
-import subprocess
-import urllib.parse
+import random
+import time
+from typing import Any
+
 import requests
 
-SHEET_ID = os.environ.get("SHEET_ID", "")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
-GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "")
-YOUTUBE_REFRESH_TOKEN = os.environ.get("YOUTUBE_REFRESH_TOKEN", "")
-WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "")
-DRIVE_FOLDER_WORKING_ID = os.environ.get("DRIVE_FOLDER_WORKING_ID", "")
-
-REQUIRED_SHEET_HEADERS = [
-    "topic",
-    "keyword",
-    "format_type",
-    "hook_15s",
-    "titles_pack",
-    "thumbnail_concept",
-    "chapters_qa",
-    "transcript_path",
-    "end_screen_target",
-    "target_rpm_tier",
-    "competition_score",
-    "virality_score",
-    "source_origin",
-    "reply_status",
-]
+DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
+GEMINI_API_VERSION = "v1beta"
 
 
-def get_env(name, default=""):
-    return os.environ.get(name, default)
+def _strip_json_fences(text: str) -> str:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        cleaned = "\n".join(lines).strip()
+    return cleaned
 
 
-def _get_gspread_client():
-    import gspread
-    from oauth2client.service_account import ServiceAccountCredentials
+def call_gemini(
+    prompt: str,
+    *,
+    model: str | None = None,
+    api_key: str | None = None,
+    response_json: bool = False,
+    temperature: float = 0.4,
+    timeout: int = 60,
+    max_retries: int = 4,
+) -> str:
+    """
+    Calls Gemini generateContent REST API using GEMINI_MODEL (default: gemini-3.6-flash)
+    with retry/backoff on transient 429/5xx errors.
+    """
+    resolved_key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
+    if not resolved_key:
+        raise RuntimeError("Missing GEMINI_API_KEY environment variable.")
 
-    scope = [
-        "https://spreadsheets.google.com/feeds",
-        "https://www.googleapis.com/auth/drive",
-    ]
-    private_key = os.environ.get("GOOGLE_CLIENT_SECRET", "").replace("\\n", "\n")
-    credentials = ServiceAccountCredentials.from_json_keyfile_dict(
-        {
-            "type": "service_account",
-            "private_key": private_key,
-            "client_email": os.environ.get("GOOGLE_CLIENT_ID", ""),
-        },
-        scope,
-    )
-    return gspread.authorize(credentials)
+    resolved_model = (
+        model
+        or os.getenv("GEMINI_MODEL")
+        or DEFAULT_GEMINI_MODEL
+    ).strip()
+    if resolved_model.startswith("models/"):
+        resolved_model = resolved_model.removeprefix("models/")
 
-
-def ensure_sheet_headers(worksheet):
-    """Ensure the 14 required strategy columns exist in row 1 of the worksheet."""
-    existing = worksheet.row_values(1)
-    if not existing:
-        worksheet.append_row(REQUIRED_SHEET_HEADERS)
-        return REQUIRED_SHEET_HEADERS
-
-    updated = list(existing)
-    changed = False
-    for col in REQUIRED_SHEET_HEADERS:
-        if col not in updated:
-            updated.append(col)
-            changed = True
-
-    if changed:
-        for idx, header in enumerate(updated, start=1):
-            if idx > len(existing) or existing[idx - 1] != header:
-                worksheet.update_cell(1, idx, header)
-    return updated
-
-
-def read_ready_row(sheet_id):
-    try:
-        client = _get_gspread_client()
-        sheet = client.open_by_key(sheet_id).worksheet("Sheet1")
-        ensure_sheet_headers(sheet)
-        rows = sheet.get_all_records()
-        for row in rows:
-            if str(row.get("status", "")).lower() == "ready":
-                return dict(row)
-        return {}
-    except ImportError:
-        return {
-            "topic": get_env(
-                "FALLBACK_TOPIC",
-                "3 Free AI Tools That Replace Paid Subscriptions in 2027",
-            ),
-            "keyword": get_env("FALLBACK_KEYWORD", "free ai tools 2027"),
-            "broll_query": get_env(
-                "FALLBACK_BROLL", "modern laptop ai workspace dark aesthetic"
-            ),
-            "status": "ready",
-            "format_type": get_env("FALLBACK_FORMAT", "short"),
-        }
-
-
-def call_gemini(prompt, api_key):
     url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-1.5-flash:generateContent?key={api_key}"
+        f"https://generativelanguage.googleapis.com/{GEMINI_API_VERSION}/"
+        f"models/{resolved_model}:generateContent"
     )
-    headers = {"Content-Type": "application/json"}
+
+    generation_config: dict[str, Any] = {"temperature": temperature}
+    if response_json:
+        generation_config["responseMimeType"] = "application/json"
+
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": 0.7,
-            "responseMimeType": "application/json",
-        },
+        "generationConfig": generation_config,
     }
-    resp = requests.post(url, headers=headers, json=payload, timeout=60)
-    resp.raise_for_status()
-    data = resp.json()
-    candidates = data.get("candidates") or []
-    parts = (candidates[0].get("content") or {}).get("parts") if candidates else None
-    if not parts:
-        raise RuntimeError("Unexpected Gemini response structure")
-    return parts[0]["text"]
+
+    delay = 1.5
+    last_error: Exception | None = None
+
+    for attempt in range(1, max_retries + 1):
+        try:
+            resp = requests.post(
+                url,
+                params={"key": resolved_key},
+                json=payload,
+                timeout=timeout,
+            )
+            if resp.status_code == 429 or 500 <= resp.status_code < 600:
+                if attempt == max_retries:
+                    resp.raise_for_status()
+                sleep_for = delay + random.uniform(0.0, 0.5)
+                time.sleep(sleep_for)
+                delay = min(30.0, delay * 2)
+                continue
+
+            resp.raise_for_status()
+            data = resp.json()
+
+            candidates = data.get("candidates") or []
+            if not candidates:
+                raise RuntimeError(f"Gemini returned no candidates: {data}")
+
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+            if not text:
+                raise RuntimeError(f"Gemini returned empty text: {data}")
+
+            return _strip_json_fences(text) if response_json else text
+
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            last_error = exc
+            if attempt == max_retries:
+                raise
+            time.sleep(delay + random.uniform(0.0, 0.5))
+            delay = min(30.0, delay * 2)
+
+    if last_error:
+        raise last_error
+    raise RuntimeError("Unexpected failure in call_gemini.")
 
 
 def notify_n8n(webhook_url, payload):
@@ -144,7 +126,7 @@ def virality_critic_gate(topic, keyword, api_key, threshold=80):
         f"Topic: {topic}\nKeyword: {keyword}\n"
         'Return ONLY JSON: {"score": 0, "decision": "pass|needs_review|stop", "rationale": ""}'
     )
-    raw = call_gemini(prompt, api_key)
+    raw = call_gemini(prompt, api_key=api_key, response_json=True)
     try:
         result = json.loads(raw)
         score = int(result.get("score", 0))
@@ -159,26 +141,26 @@ def virality_critic_gate(topic, keyword, api_key, threshold=80):
 
 def strategist_and_script_agent(topic, keyword, format_type, api_key):
     schema_template = json.dumps(
-        {
-            "title": "...",
-            "hook_15s": "...",
-            "titles_pack": ["...", "...", "..."],
-            "thumbnail_concept": "...",
-            "chapters_qa": ["...", "..."],
-            "transcript_path": "...",
-            "end_screen_target": "...",
-            "target_rpm_tier": "high",
-            "competition_score": "3",
-            "virality_score": "85",
-            "source_origin": "trend_scout",
-            "reply_status": "pending",
-            "summary_bullets": ["...", "..."],
-            "narration": "...",
-            "prompts": ["prompt1", "prompt2", "prompt3", "prompt4"],
-            "description_250w": "...",
-            "tags": ["...", "..."],
-        },
-        indent=2,
+    {
+        "title": "...",
+        "hook_15s": "...",
+        "titles_pack": ["...", "...", "..."],
+        "thumbnail_concept": "...",
+        "chapters_qa": ["...", "..."],
+        "transcript_path": "...",
+        "end_screen_target": "...",
+        "target_rpm_tier": "high",
+        "competition_score": "3",
+        "virality_score": "85",
+        "source_origin": "trend_scout",
+        "reply_status": "pending",
+        "summary_bullets": ["...", "..."],
+        "narration": "...",
+        "prompts": ["prompt1", "prompt2", "prompt3", "prompt4"],
+        "description_250w": "...",
+        "tags": ["...", "..."],
+    },
+    indent=2,
     )
     prompt = (
         "You are a YouTube growth strategist for a B2B channel. "
@@ -189,7 +171,7 @@ def strategist_and_script_agent(topic, keyword, format_type, api_key):
         "Return STRICT JSON matching this schema with no extra prose:\n"
         f"{schema_template}"
     )
-    raw = call_gemini(prompt, api_key)
+    raw = call_gemini(prompt, api_key=api_key, response_json=True)
     data = json.loads(raw)
     expected = {
         "title",
