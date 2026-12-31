@@ -111,6 +111,68 @@ def call_gemini(
     raise RuntimeError("Unexpected failure in call_gemini.")
 
 
+def get_env(name: str, default: str = "") -> str:
+    return os.getenv(name, default).strip()
+
+
+def _get_gspread_client():
+    import gspread
+    from google.oauth2.service_account import Credentials
+
+    sa_json = get_env("GCP_SA_JSON")
+    if not sa_json:
+        raise RuntimeError("Missing GCP_SA_JSON environment variable.")
+
+    creds = Credentials.from_service_account_info(
+        json.loads(sa_json),
+        scopes=[
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/drive",
+        ],
+    )
+    return gspread.authorize(creds)
+
+
+REQUIRED_SHEET_HEADERS = [
+    "topic",
+    "keyword",
+    "format_type",
+    "hook_15s",
+    "titles_pack",
+    "thumbnail_concept",
+    "chapters_qa",
+    "transcript_path",
+    "end_screen_target",
+    "target_rpm_tier",
+    "competition_score",
+    "virality_score",
+    "source_origin",
+    "reply_status",
+]
+
+
+def ensure_sheet_headers(worksheet):
+    existing = worksheet.row_values(1)
+    if not existing:
+        worksheet.insert_row(REQUIRED_SHEET_HEADERS + ["status"], 1)
+        return
+    missing = [h for h in REQUIRED_SHEET_HEADERS if h not in existing]
+    if missing:
+        headers = existing + missing + (["status"] if "status" not in existing else [])
+        worksheet.update("A1", [headers])
+
+
+def read_ready_row(sheet_id: str) -> dict | None:
+    client = _get_gspread_client()
+    sheet = client.open_by_key(sheet_id).worksheet("Sheet1")
+    ensure_sheet_headers(sheet)
+    rows = sheet.get_all_records()
+    for row in rows:
+        if row.get("reply_status") == "ready":
+            return row
+    return None
+
+
 def notify_n8n(webhook_url, payload):
     if not webhook_url:
         return
